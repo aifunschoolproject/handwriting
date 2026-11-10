@@ -2,15 +2,17 @@
  *
  * 流程（順序執行、單一 Chromium 分頁、無並列渲染）：
  *   1. 本機 localhost 靜態伺服器（scripts/static-server.mjs）serve 原始站；
- *   2. Playwright Chromium 載入 index.html，等待 app.js 資料就緒；
- *   3. 注入教育部註解資料、jsPDF 與僅供構建使用的 scripts/pdf-renderer.js；
- *   4. 在分頁內列舉全部「非空」目標（每課一 PDF＋每學期一 PDF），
+ *   2. 注入教育部註解資料、jsPDF 與僅供構建使用的 scripts/pdf-renderer.js；
+ *      筆順字形來源＝教育部《國字標準字體筆順學習網》
+ *      https://stroke-order.learningweb.moe.edu.tw/（CC BY-NC-ND 3.0 TW，
+ *      不得另授再授權或商業使用；manifest.json 記錄來源與字型專用字）；
+ *   3. 在分頁內列舉全部「非空」目標（每課一 PDF＋每學期一 PDF），
  *      路徑由 worksheetPath() 產生，頁數依放大註解換行後的實際版面計算；
- *   5. 逐目標 buildWorksheetPdf({version,grade,semester,course})，
+ *   4. 逐目標 buildWorksheetPdf({version,grade,semester,course})，
  *      course=null 為整學期；回傳 {b64,pageCount} 寫入 _site/<path>；
- *   6. 驗證：PDF 檔頭 %PDF-／檔尾 %%EOF、manifest.json（路徑/課數/頁數/位元組）、
- *      總大小對照 GitHub Pages 容量；
- *   7. 下載面板 worksheet-download.js 為公開資產，下載本構建產出的 PDF
+ *   5. 驗證：PDF 檔頭 %PDF-／檔尾 %%EOF、manifest.json（路徑/課數/頁數/位元組/
+ *      筆順來源與字型專用字）、總大小對照 GitHub Pages 容量；
+ *   6. 下載面板 worksheet-download.js 為公開資產，下載本構建產出的 PDF
  *      （中文檔名＋Unity 存檔橋接；見該檔頂部說明）。
  * 無任何 dummy PDF；任一目標失敗 → 非零結束（不留半成品通過）。
  * 結束（含失敗/訊號）一律關閉 browser 與 static server。
@@ -18,16 +20,36 @@
  * Windows / Ubuntu 皆可直接執行（npm ci && npx playwright install chromium && npm run build）。
  */
 import { spawn } from 'node:child_process';
-import { cp, mkdir, rm, writeFile, stat } from 'node:fs/promises';
+import { cp, mkdir, rm, writeFile, stat, readFile } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(here, '..');
 const SITE = join(ROOT, '_site');
 const PAGES_HARD_LIMIT = 1_000_000_000;       // GitHub Pages 完整網站容量上限（保守採十進位 GB）
 const PAGES_SOFT_LIMIT = 800 * 1024 * 1024;    // 網站接近容量上限時提醒維護者
-const PDF_TIMEOUT_MS = 120_000;                // 單一 PDF 上限（整學期含線上補筆順）
+const PDF_TIMEOUT_MS = 120_000;                // 單一 PDF 上限（整學期含全部筆順繪製）
+
+/* 筆順字形來源與字型專用字（官方筆順學習網無資料者；CC BY-NC-ND 3.0 TW）*/
+const GLYPH_SOURCE = {
+  name: '教育部《國字標準字體筆順學習網》',
+  url: 'https://stroke-order.learningweb.moe.edu.tw/',
+  license: 'CC BY-NC-ND 3.0 TW',
+  generatedBy: 'scripts/build-hanzi-data.mjs',
+};
+const hanziContext = { window: {} };
+vm.runInNewContext(await readFile(join(ROOT, 'hanzi-data.js'), 'utf8'), hanziContext);
+const HANZI_DATA = hanziContext.window.HANZI_DATA;
+if (!HANZI_DATA || !Object.keys(HANZI_DATA).length) throw new Error('hanzi-data.js 未載入');
+const FONT_ONLY_CHARACTERS = Object.keys(HANZI_DATA)
+  .filter((name) => HANZI_DATA[name].source === 'tw-kai').sort();
+for (const [name, entry] of Object.entries(HANZI_DATA)) {
+  const moe = entry.source === 'moe' && entry.strokes?.length && entry.medians?.length === entry.strokes.length;
+  const fontOnly = entry.source === 'tw-kai' && entry.strokes.length === 0 && entry.medians.length === 0;
+  if (!moe && !fontOnly) throw new Error(`hanzi-data.js 字型資料異常（非 MOE／非 tw-kai 或筆畫不完整）：${name}`);
+}
 
 /* ── 清理 ─────────────────────────────────────────────── */
 let serverProc = null;
@@ -226,6 +248,8 @@ async function main() {
   const manifest = {
     generatedAt: new Date().toISOString(),
     options: opts,
+    glyphSource: { ...GLYPH_SOURCE, glyphCount: Object.keys(HANZI_DATA).length },
+    fontOnlyCharacters: FONT_ONLY_CHARACTERS,
     count: entries.length,
     totalBytes,
     totalPages,
@@ -240,6 +264,7 @@ async function main() {
   console.log('────────────────────────────');
   console.log(`完成 ${entries.length}/${targets.length} 份 PDF`);
   console.log(`總頁數 ${totalPages}（依教育部註解實際換行與分頁）`);
+  console.log(`筆順來源 ${GLYPH_SOURCE.name}（字型專用字 ${FONT_ONLY_CHARACTERS.length}：${FONT_ONLY_CHARACTERS.join('、') || '無'}）`);
   console.log(`PDF 總大小 ${(totalBytes / 1048576).toFixed(2)} MB（最小單檔 ${minSize} B）`);
   console.log(`網站容量上限 ${PAGES_HARD_LIMIT} B，預警 ${(PAGES_SOFT_LIMIT / 1048576).toFixed(0)} MiB`);
 

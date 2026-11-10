@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <!-- 發布時遞增版本，並更新已修改資源的 v，供 update.js 偵測新版。
-     2026.11.03.4：大字模式字卡分區、選課步驟與操作層次美化；保留既有縮放修正。 -->
-<meta name="app-version" content="2026.11.03.4">
+     2026.11.10.1：筆畫改用教育部標準字形，移除異體字資料回退並重建習字本。 -->
+<meta name="app-version" content="2026.11.10.1">
 <title>手寫練習</title>
-<link rel="stylesheet" href="style.css?v=53">
+<link rel="stylesheet" href="style.css?v=54">
 </head>
 <body class="handwriting-app">
 <header class="topbar">
@@ -32,6 +32,10 @@
         <p id="updateStatus" role="status" aria-live="polite"></p>
         <button class="btn btn-ghost-btn" id="btnCheckUpdate" type="button">檢查更新</button>
         <button class="btn btn-ghost-btn" id="btnForceUpdate" type="button">強制更新</button>
+      </details>
+      <details class="app-update">
+        <summary>筆順資料來源</summary>
+        <p>筆順與筆畫資料取自<a href="https://stroke-order.learningweb.moe.edu.tw/" target="_blank" rel="noopener">教育部《國字標準字體筆順學習網》</a>，授權為<a href="https://creativecommons.org/licenses/by-nc-nd/3.0/tw/" target="_blank" rel="noopener">CC BY-NC-ND 3.0 TW</a>（姓名標示、非商業性、禁止改作）。缺筆順資料之字以 TW-Kai 範字顯示，不提供自行拼造的筆順。</p>
       </details>
     </div>
   </details>
@@ -171,7 +175,7 @@
 <script src="dict.js?v=5"></script>
 <script src="bpmf.js?v=8"></script>
 <script src="worksheet-download.js?v=2"></script>
-<script src="app.js?v=51"></script>
+<script src="app.js?v=52"></script>
 <script src="update.js?v=4"></script>
 </body>
 </html>

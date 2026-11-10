@@ -1,0 +1,97 @@
+/* Rebuild the offline practice outlines from 教育部《國字標準字體筆順學習網》.
+ * node scripts/build-hanzi-data.mjs
+ * Source: https://stroke-order.learningweb.moe.edu.tw/
+ * Source animation license: CC BY-NC-ND 3.0 Taiwan; this conversion does not
+ * grant additional redistribution/commercial rights. Preserve attribution.
+ * Coordinates are mapped without changing the outline or stroke order.
+ * Cache original XML for reproducible offline rebuilds; never merge legacy
+ * hanzi-writer-data glyphs into this pack. Confirmed missing MOE entries use
+ * TW-Kai only, without invented stroke order. Other failures abort output.
+ */
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { dirname, resolve, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const cache = join(root, '.build', 'moe-xml');
+const context = { window: {} };
+vm.runInNewContext(await readFile(join(root, 'data.js'), 'utf8'), context);
+const names = new Set();
+function collect(value) {
+  if (!value || typeof value !== 'object') return;
+  if (typeof value.name === 'string' && [...value.name].length === 1) names.add(value.name);
+  for (const child of Object.values(value)) if (typeof child === 'object') collect(child);
+}
+collect(context.window.HANDWRITING_DATA);
+if (!names.size) throw new Error('No curriculum characters');
+// Confirmed absent from MOE search; use the font, never invent stroke order.
+const fontOnly = new Set(['哏', '埡', '粄']);
+await mkdir(cache, { recursive: true });
+
+function commands(body) {
+  return [...body.matchAll(/<(MoveTo|LineTo|QuadTo|CubicTo)\s+([^>]*?)\/>/g)].map((m) => {
+    const attrs = Object.fromEntries([...m[2].matchAll(/(\w+)="([^"]*)"/g)].map((a) => [a[1], a[2]]));
+    return { op: m[1], ...attrs };
+  });
+}
+function point(command, suffix = '') {
+  const x = Number(command['x' + suffix]), y = Number(command['y' + suffix]);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('Invalid coordinate');
+  return [x / 2, 900 - y / 2];
+}
+function convert(xml, name) {
+  if (!xml.includes(`unicode="${name}"`)) throw new Error('Source character mismatch');
+  const strokes = [], medians = [];
+  for (const match of xml.matchAll(/<Stroke>([\s\S]*?)<\/Stroke>/g)) {
+    const outline = commands(match[1].match(/<Outline>([\s\S]*?)<\/Outline>/)?.[1] || '');
+    const track = commands(match[1].match(/<Track>([\s\S]*?)<\/Track>/)?.[1] || '');
+    if (!outline.length || outline[0].op !== 'MoveTo' || track.length < 2) throw new Error('Incomplete stroke geometry');
+    let path = '';
+    for (const command of outline) {
+      if (command.op === 'MoveTo') path += `${path ? 'Z ' : ''}M ${point(command).join(' ')} `;
+      else if (command.op === 'LineTo') path += `L ${point(command).join(' ')} `;
+      else if (command.op === 'QuadTo') path += `Q ${point(command, '1').join(' ')} ${point(command, '2').join(' ')} `;
+      else path += `C ${point(command, '1').join(' ')} ${point(command, '2').join(' ')} ${point(command, '3').join(' ')} `;
+    }
+    strokes.push(path + 'Z');
+    medians.push(track.map((command) => point(command)));
+  }
+  if (!strokes.length) throw new Error('No strokes');
+  return { strokes, medians, source: 'moe' };
+}
+async function loadXml(name) {
+  const file = join(cache, name.codePointAt(0).toString(16) + '.xml');
+  try { return await readFile(file, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const url = 'https://stroke-order.learningweb.moe.edu.tw/searchW.jsp?WORD=' + encodeURIComponent(name);
+  const response = await fetch(url, { signal: AbortSignal.timeout(45000) });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const html = await response.text();
+  const match = html.match(/xml\[\d+\]\s*=\s*("(?:\\.|[^"\\])*")/);
+  if (!match) throw new Error('No official stroke XML');
+  const xml = JSON.parse(match[1]);
+  convert(xml, name);
+  await writeFile(file, xml);
+  return xml;
+}
+const ordered = [...names].sort();
+const data = {}, failures = [];
+let cursor = 0, completed = 0;
+async function worker() {
+  while (cursor < ordered.length) {
+    const name = ordered[cursor++];
+    try {
+      data[name] = fontOnly.has(name)
+        ? { strokes: [], medians: [], source: 'tw-kai' }
+        : convert(await loadXml(name), name);
+    }
+    catch (error) { failures.push(`${name}: ${error.message}`); }
+    completed++;
+    if (completed % 100 === 0) console.log(`${completed}/${ordered.length}, failed=${failures.length}`);
+  }
+}
+await Promise.all([worker(), worker(), worker()]);
+if (failures.length) throw new Error(`Official data incomplete (${failures.length}):\n${failures.join('\n')}`);
+const sorted = Object.fromEntries(ordered.map((name) => [name, data[name]]));
+await writeFile(join(root, 'hanzi-data.js'), '// 教育部《國字標準字體筆順學習網》 https://stroke-order.learningweb.moe.edu.tw/\n// CC BY-NC-ND 3.0 TW. Generated by scripts/build-hanzi-data.mjs; no legacy glyph fallback.\nwindow.HANZI_DATA = ' + JSON.stringify(sorted) + ';\n');
+console.log(`Generated ${ordered.length} glyphs (${fontOnly.size} font-only), 為=${data['為']?.strokes.length} official strokes.`);

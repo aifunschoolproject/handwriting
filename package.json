@@ -9,6 +9,7 @@
   },
   "scripts": {
     "build": "node scripts/build-pdfs.mjs",
+    "build:strokes": "node scripts/build-hanzi-data.mjs",
     "build:browser": "playwright install chromium"
   },
   "devDependencies": {

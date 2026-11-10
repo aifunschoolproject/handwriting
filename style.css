@@ -622,6 +622,8 @@ main {
   height: 100%;
 }
 .static-char {
+  /* 無官方筆順時仍與字卡、PDF 範字使用相同標準楷體。 */
+  font-family: "TW-Kai", "BiauKai", "Kaiti TC", serif;
   width: 100%;
   height: 100%;
   display: flex;

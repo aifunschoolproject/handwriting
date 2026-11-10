@@ -243,8 +243,10 @@ function onFilterChange() {
 }
 
 /* ── HanziWriter（筆順動畫＋逐筆練習）──
- * 筆順資料：本機 hanzi-data.js（全課 2994 字，含教育部筆順網補字與米／反組字「粄」）。
- * 彎筆中線沿中心線重算，離線可用；缺字時回落 jsdelivr；兩者皆無 → 靜態大字模式。 */
+ * 筆順資料：本機 hanzi-data.js（全課字，含教育部筆順網補字）。
+ * 來源標記 source:'moe'＝中華民國教育部筆順網官方筆順（CC BY-NC-ND 3.0 TW）；
+ * 只接受 source:'moe' 的資料，絕不混合 CDN 或舊版字形（避免大陸簡化筆順異體字）。
+ * 缺字或無筆順資料 → 靜態大字模式（TW-Kai 範字），不回落 jsdelivr。 */
 let hanziDataReady = null; // Promise
 function loadHanziData() {
   if (window.HANZI_DATA) return Promise.resolve(true);
@@ -252,10 +254,10 @@ function loadHanziData() {
   let settled = false;
   hanziDataReady = new Promise((resolve) => {
     const s = document.createElement('script');
-    s.src = 'hanzi-data.js?v=4';
+    s.src = 'hanzi-data.js?v=5';
     const finish = (ok) => { if (!settled) { settled = true; if (!ok) hanziDataReady = null; resolve(ok); } };
     s.onload = () => finish(true);
-    s.onerror = () => finish(false); // 離線包不在 → 靠 CDN 回落
+    s.onerror = () => finish(false); // 離線包不在 → 靜態大字模式
     setTimeout(() => finish(false), 15000); // 下載卡住也放行,避免「產生中…」永不結束
     document.head.appendChild(s);
   });
@@ -265,12 +267,9 @@ function loadHanziData() {
 function charDataLoader(char, onOK, onErr) {
   loadHanziData().then((localOk) => {
     const d = localOk && window.HANZI_DATA && window.HANZI_DATA[char];
-    if (d) { onOK(d); return; }
-    // 離線缺字 → 線上補抓（jsdelivr 需 percent-encoding）
-    fetch(`https://cdn.jsdelivr.net/npm/hanzi-writer-data@2.0/${encodeURIComponent(char)}.json`)
-      .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })
-      .then(onOK)
-      .catch(onErr);
+    // 只接受來源為教育部的筆順資料；其餘（缺字、無 source 標記）一律靜態範字。
+    if (d && d.source === 'moe' && d.strokes && d.strokes.length) { onOK(d); return; }
+    onErr();
   });
 }
 

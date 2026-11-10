@@ -2,6 +2,9 @@
  * 供 scripts/build-pdfs.mjs 在 Playwright 中注入使用，公開頁面不引用：
  *   載入順序＝app.js → pdf-annotations.js → jspdf.umd.min.js → 本檔。
  * A4 六格習字列搭配 14pt 註解與右側 6pt 注音，依實際內容高度分頁。
+ * 筆順字形＝教育部《國字標準字體筆順學習網》 https://stroke-order.learningweb.moe.edu.tw/
+ * （CC BY-NC-ND 3.0 TW，僅教育用途、禁商業與再分發；hanzi-data.js 內含 source 標記）；
+ * source:'tw-kai' 字（官方無筆順 XML）第 2 格以 TW-Kai 淡紅字呈現，不捏造筆順。
  * 註解不截斷、不平均撐開列距；教育部讀音資料由 build-pdf-annotations 產生。
  *
  * buildWorksheetPdf({ version, grade, semester, course }) →
@@ -18,15 +21,17 @@
   const KA = '"TW-Kai","BiauKai","Kaiti TC",serif';
   const ZY = '"Bpmf","TW-Kai",serif';
 
-  // 筆順 path 解析（hanzi-writer 格式：y 向上、資料框 1024、M/L/Q/C/Z 指令）；
-  // 轉成 0..1000 格內座標（y 向下），回每筆畫的段序列 [ ['M',x,y], ['L',..], ['Q',..], ['C',..] ]。
+  // 教育部 2048 座標經 builder /2 → HanziWriter 1024 框（y 向上、M/L/Q/C/Z）。
+  // 轉成 0..1000 格內座標（y 向下），回每筆畫的段序列 [ ['M',x,y], ['L',..], ['Q',..], ['C',..], ['Z'] ]。
+  // 僅接受 source:'moe' 且筆畫／中線完整的資料；Z 依每條子路徑逐一收合。
   function strokePaths(name) {
     const d = window.HANZI_DATA && window.HANZI_DATA[name];
-    if (!d || !d.strokes) return null;
+    if (!d || d.source !== 'moe' || !d.strokes?.length || !d.medians?.length
+        || d.medians.length !== d.strokes.length) return null;
     const s = 1000 / 1024, fy = 900 * s;
     const X = (v) => v * s, Y = (v) => fy - v * s;
     const out = [];
-    const re = /([MLQC])([^MLQC]*)/g;
+    const re = /([MLQCZ])([^MLQCZ]*)/g;
     for (const str of d.strokes) {
       const stroke = [];
       let m;
@@ -37,6 +42,7 @@
         else if (op === 'L') { stroke.push(['L', X(n[0]), Y(n[1])]); }
         else if (op === 'Q') { stroke.push(['Q', X(n[0]), Y(n[1]), X(n[2]), Y(n[3])]); }
         else if (op === 'C') { stroke.push(['C', X(n[0]), Y(n[1]), X(n[2]), Y(n[3]), X(n[4]), Y(n[5])]); }
+        else if (op === 'Z') { stroke.push(['Z']); }
       }
       if (stroke.length) out.push(stroke);
     }
@@ -249,11 +255,20 @@
         for (const mark of rubyMarks) ctx.fillText(mark.text, ox + cellF * mark.x / 1000, y + cellF * mark.y / 1000);
         ctx.restore();
       }
-      // 筆順（第 2 格：fill 淡紅、無描邊）
+      // 筆順（第 2 格：fill 淡紅、無描邊）；source:'tw-kai' 無官方筆順，
+      // 以同一 TW-Kai 淡紅字呈現標準字形（不捏造筆順）。
       if (opts.stroke) {
-        const paths = strokePaths(ch.name);
-        if (paths) {
-          const cx0 = ox + (cellF + cellGap);
+        const cx0 = ox + (cellF + cellGap);
+        const entry = window.HANZI_DATA && window.HANZI_DATA[ch.name];
+        if (entry && entry.source === 'tw-kai') {
+          ctx.save();
+          ctx.fillStyle = 'rgba(212,56,13,.40)';
+          ctx.font = `400 ${Math.round(cellF * 0.64)}px ${KA}`;
+          ctx.fillText(ch.name, cx0 + cellF / 2, y + cellF / 2);
+          ctx.restore();
+        } else {
+          const paths = strokePaths(ch.name);
+          if (!paths) throw new Error(`筆順資料非教育部來源或缺失：${ch.name}`);
           ctx.save();
           ctx.translate(cx0, y);
           ctx.scale(cellF / 1000, cellF / 1000);
@@ -265,7 +280,8 @@
               if (seg[0] === 'M') ctx.moveTo(seg[1], seg[2]);
               else if (seg[0] === 'L') ctx.lineTo(seg[1], seg[2]);
               else if (seg[0] === 'Q') ctx.quadraticCurveTo(seg[1], seg[2], seg[3], seg[4]);
-              else ctx.bezierCurveTo(seg[1], seg[2], seg[3], seg[4], seg[5], seg[6]);
+              else if (seg[0] === 'C') ctx.bezierCurveTo(seg[1], seg[2], seg[3], seg[4], seg[5], seg[6]);
+              else if (seg[0] === 'Z') ctx.closePath();
             }
             ctx.fill();
           }
@@ -310,8 +326,14 @@
       const ok = await loadHanziData();
       if (!ok || !window.HANZI_DATA) throw new Error('本機筆順資料載入失敗');
       const names = new Set(pages.flatMap((page) => page.rows.map((row) => row.ch.name)));
-      const missing = [...names].filter((name) => !window.HANZI_DATA[name]?.strokes?.length);
-      if (missing.length) throw new Error(`筆順資料缺字：${missing.join('、')}`);
+      const invalid = [...names].filter((name) => {
+        const e = window.HANZI_DATA[name];
+        if (e?.source === 'tw-kai') {
+          return !(e.strokes?.length === 0 && e.medians?.length === 0);
+        }
+        return !(e?.source === 'moe' && e.strokes?.length && e.medians?.length === e.strokes.length);
+      });
+      if (invalid.length) throw new Error(`筆順資料非教育部來源或資料不完整：${invalid.join('、')}`);
     }
 
     const { jsPDF } = window.jspdf;
