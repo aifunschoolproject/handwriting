@@ -206,6 +206,8 @@ function renderGrid() {
   for (const c of chars) {
     const dc = DICT[c.name];
     const radForm = dc?.radForm || c.radical;
+    // 筆畫以實際筆順幾何為準（字典為偏旁計法，衤／礻等部簡化後不合）；未載入時暫用字典值
+    const strokeCount = window.HANZI_DATA?.[c.name]?.strokes.length || c.fullStroke;
     const card = document.createElement('button');
     card.type = 'button';
     card.className = 'char-card' + (d.has(c.name) ? ' done' : '');
@@ -220,7 +222,7 @@ function renderGrid() {
       `<span class="char">${c.name}</span>` +
       `</span>` +
       (radForm ? `<span class="rad-badge" title="部首：${dc?.radical || radForm}">${radForm}</span>` : '') +
-      `<span class="strokes">${c.fullStroke} 筆</span>` +
+      `<span class="strokes">${strokeCount} 筆</span>` +
       (c.type === '認讀字' ? '<span class="type-tag" title="認讀字（認得即可）">認</span>' : '') +
       (isDone ? '<span class="done-mark">✔</span>' : '');
     card.addEventListener('click', () => openDetail(c));
@@ -228,6 +230,15 @@ function renderGrid() {
   }
   grid.appendChild(frag);
   refreshProgress();
+  // 筆順包懶載入：載入後以實際筆順幾何修正字卡筆畫數
+  if (!window.HANZI_DATA) loadHanziData().then((ok) => {
+    if (!ok) return;
+    for (const el of grid.querySelectorAll('.char-card')) {
+      const n = window.HANZI_DATA[el.dataset.name]?.strokes.length;
+      const badge = el.querySelector('.strokes');
+      if (n && badge) badge.textContent = `${n} 筆`;
+    }
+  });
 }
 
 function onFilterChange() {
@@ -582,6 +593,8 @@ function openDetail(c) {
   state.charIdx = idx;
   const d = DICT[c.name];
   dChar.textContent = c.name;
+  // 筆畫以實際筆順幾何為準（與字卡一致）；未載入時暫用字典值
+  const strokeCount = window.HANZI_DATA?.[c.name]?.strokes.length || d?.strokes || c.fullStroke;
   // 注音＝課本讀音（非辭典第一讀音），右側直排 .z-ruby 結構
   dZhuYin.innerHTML = window.bpmfRuby(c.zhuYin);
   const radForm = d?.radForm || c.radical;
@@ -589,7 +602,7 @@ function openDetail(c) {
   // 注音函數只收純文字；HTML 片段組裝完成後再插入
   dMeta.innerHTML = [
     (idx >= 0 ? `<span class="meta-item">${bpmf(`第 ${idx + 1}／${chars.length} 字`)}</span>` : ''),
-    `<span class="meta-item">${bpmf('✍️ ')}${d?.strokes || c.fullStroke} ${bpmf('畫')}</span>`,
+    `<span class="meta-item">${bpmf('✍️ ')}${strokeCount} ${bpmf('畫')}</span>`,
     (radForm ? `<span class="meta-item">${bpmf('🔤 部首 ')}${radForm}${radicalName && radicalName !== radForm ? bpmf(`（${radicalName}）`) : ''}</span>` : ''),
   ].join('');
   // 視窗打開時焦點移入視窗、不留在被遮的字卡上；關閉時焦點還原字卡（見 closeDetail）
@@ -607,6 +620,12 @@ function openDetail(c) {
   $('btnNext').disabled = atLast;
 
   // 固定 480 內部空間，CSS 縮放；首次開啟延遲載入離線筆順包
+  // 筆順包載入後以實際筆順幾何修正筆畫數（與字卡一致）
+  loadHanziData().then((ok) => {
+    if (!ok || state.currentName !== c.name) return;
+    const n = window.HANZI_DATA[c.name]?.strokes.length;
+    if (n) dMeta.querySelectorAll('.meta-item')[idx >= 0 ? 1 : 0].innerHTML = `${bpmf('✍️ ')}${n} ${bpmf('畫')}`;
+  });
   ensureWriter(c.name);
   setGhost(state.ghostOn);
   showWriter(c.name);
